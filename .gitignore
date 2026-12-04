@@ -29,6 +29,14 @@ htmlcov/
 # Local security reports may contain sensitive metadata
 reports/
 
+# Website build and local Cloudflare tooling
+website/node_modules/
+website/dist/
+website/.wrangler/
+website/.dev.vars
+website/.env
+website/.env.*
+
 # Editors and operating systems
 .vscode/
 .idea/

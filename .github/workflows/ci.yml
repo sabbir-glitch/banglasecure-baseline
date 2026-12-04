@@ -8,6 +8,50 @@ permissions:
   contents: read
 
 jobs:
+  website:
+    name: Website and Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm ci
+        working-directory: website
+
+      - name: Check website formatting
+        run: npm run format:check
+        working-directory: website
+
+      - name: Lint website
+        run: npm run lint
+        working-directory: website
+
+      - name: Type-check website and Worker
+        run: npm run typecheck
+        working-directory: website
+
+      - name: Test website and Worker
+        run: npm test
+        working-directory: website
+
+      - name: Build website
+        run: npm run build
+        working-directory: website
+
+      - name: Validate Worker bundle
+        run: npm run worker:check
+        working-directory: website
+
   quality:
     name: Python ${{ matrix.python-version }} quality checks
     runs-on: ubuntu-latest
