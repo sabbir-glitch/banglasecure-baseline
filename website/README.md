@@ -18,6 +18,10 @@ npm run build
 npm run worker:check
 ```
 
+`npm run format:check` checks Prettier-supported files changed against
+`origin/master` locally and against the event base commit in GitHub Actions.
+It avoids reformatting unrelated files already present in the repository.
+
 Vite hosts the frontend at `http://127.0.0.1:5173` and proxies `/api` to
 Wrangler's local Worker at port 8787. Build the static assets before starting
 the Worker. In two terminals:
@@ -74,3 +78,20 @@ npm run deploy
 The command publishes to that account's `workers.dev` address. Account access
 and deployment approval remain operator responsibilities; building locally
 does not deploy the site.
+
+## Diagnosing deployed OSV failures
+
+From `website/`, stream logs from the deployed Worker with:
+
+```powershell
+npx wrangler tail banglasecure-baseline-demo
+```
+
+After reproducing one advisory request, find the `osv_upstream_failure` JSON
+event. `stage: "osv.querybatch"` identifies the batch lookup; `error_category`
+distinguishes `network_exception`, `http_error`, `http_429`, `timeout`,
+`malformed_json`, `invalid_response`, and `response_too_large`. HTTP failures
+include `upstream_status`; thrown errors include only `exception_name`. A
+`stage: "osv.advisory"` event means the batch lookup completed and a detail
+request failed. These events contain safe metadata only, not request bodies,
+dependency pairs, upstream response bodies, headers, or stack traces.

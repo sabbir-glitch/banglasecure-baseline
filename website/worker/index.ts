@@ -19,6 +19,13 @@ type OsvAdvisory = {
   }[];
   references: string[];
 };
+type OsvStage = "osv.querybatch" | "osv.advisory";
+type OsvDiagnostic = {
+  stage: OsvStage;
+  error_category: string;
+  upstream_status?: number;
+  exception_name?: string;
+};
 
 const MAX_BODY_BYTES = 8_192;
 const MAX_RESPONSE_BYTES = 512_000;
@@ -105,9 +112,46 @@ class RequestError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly diagnostic?: OsvDiagnostic,
   ) {
     super(message);
   }
+}
+
+function upstreamFailure(
+  status: number,
+  code: string,
+  message: string,
+  diagnostic: OsvDiagnostic,
+): RequestError {
+  return new RequestError(status, code, message, diagnostic);
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+function safeExceptionName(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    typeof error.name === "string" &&
+    /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
+  ) {
+    return error.name;
+  }
+  return "UnknownError";
+}
+
+function logUpstreamFailure(diagnostic: OsvDiagnostic): void {
+  console.error(
+    JSON.stringify({
+      event: "osv_upstream_failure",
+      ...diagnostic,
+      timestamp: new Date().toISOString(),
+    }),
+  );
 }
 
 function validateBody(value: unknown): Dependency[] {
@@ -179,8 +223,20 @@ function validateBody(value: unknown): Dependency[] {
 async function readUpstreamJson(
   response: Response,
   maxBytes: number,
+  stage: OsvStage,
 ): Promise<unknown> {
-  if (!response.body) throw new Error("empty_response");
+  if (!response.body) {
+    throw upstreamFailure(
+      502,
+      "upstream_invalid",
+      "The advisory service returned an invalid response.",
+      {
+        stage,
+        error_category: "invalid_response",
+        upstream_status: response.status,
+      },
+    );
+  }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -190,8 +246,21 @@ async function readUpstreamJson(
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error("response_too_large");
+        try {
+          await reader.cancel();
+        } catch {
+          // The size-limit classification is more useful than a cancellation error.
+        }
+        throw upstreamFailure(
+          502,
+          "upstream_invalid",
+          "The advisory service returned an invalid response.",
+          {
+            stage,
+            error_category: "response_too_large",
+            upstream_status: response.status,
+          },
+        );
       }
       chunks.push(value);
     }
@@ -204,9 +273,35 @@ async function readUpstreamJson(
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(
-    new TextDecoder("utf-8", { fatal: true }).decode(merged),
-  ) as unknown;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(merged);
+  } catch {
+    throw upstreamFailure(
+      502,
+      "upstream_invalid",
+      "The advisory service returned an invalid response.",
+      {
+        stage,
+        error_category: "malformed_json",
+        upstream_status: response.status,
+      },
+    );
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw upstreamFailure(
+      502,
+      "upstream_invalid",
+      "The advisory service returned an invalid response.",
+      {
+        stage,
+        error_category: "malformed_json",
+        upstream_status: response.status,
+      },
+    );
+  }
 }
 
 function safeText(value: unknown, maxLength: number): string | null {
@@ -348,58 +443,79 @@ function parseAdvisory(value: unknown): OsvAdvisory {
   };
 }
 
-async function queryOsv(dependencies: Dependency[]): Promise<unknown> {
+async function requestOsvJson(
+  url: string,
+  init: RequestInit,
+  maxBytes: number,
+  stage: OsvStage,
+): Promise<{ payload: unknown; status: number }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
   try {
     let response: Response;
     try {
-      response = await fetch("https://api.osv.dev/v1/querybatch", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          queries: dependencies.map(({ name, version }) => ({
-            package: { name, ecosystem: "PyPI" },
-            version,
-          })),
-        }),
+      response = await fetch(url, {
+        ...init,
         redirect: "error",
         signal: controller.signal,
       });
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError")
-        throw error;
-      throw new RequestError(
-        502,
-        "upstream_unavailable",
-        "The advisory service could not be reached.",
+      const timedOut = isAbortError(error);
+      throw upstreamFailure(
+        timedOut ? 504 : 502,
+        timedOut ? "upstream_timeout" : "upstream_unavailable",
+        timedOut
+          ? "The advisory service timed out."
+          : "The advisory service could not be reached.",
+        {
+          stage,
+          error_category: timedOut ? "timeout" : "network_exception",
+          exception_name: safeExceptionName(error),
+        },
       );
     }
     if (response.status === 429)
-      throw new RequestError(
+      throw upstreamFailure(
         429,
         "upstream_rate_limited",
         "OSV is rate-limiting requests.",
+        {
+          stage,
+          error_category: "http_429",
+          upstream_status: response.status,
+        },
       );
     if (!response.ok)
-      throw new RequestError(
+      throw upstreamFailure(
         502,
         "upstream_unavailable",
         "The advisory service could not complete the request.",
+        {
+          stage,
+          error_category: "http_error",
+          upstream_status: response.status,
+        },
       );
     try {
-      return await readUpstreamJson(response, MAX_RESPONSE_BYTES);
+      return {
+        payload: await readUpstreamJson(response, maxBytes, stage),
+        status: response.status,
+      };
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      if (error instanceof DOMException && error.name === "AbortError")
-        throw error;
-      throw new RequestError(
-        502,
-        "upstream_invalid",
-        "The advisory service returned an invalid response.",
+      const timedOut = isAbortError(error);
+      throw upstreamFailure(
+        timedOut ? 504 : 502,
+        timedOut ? "upstream_timeout" : "upstream_unavailable",
+        timedOut
+          ? "The advisory service timed out."
+          : "The advisory service response could not be read.",
+        {
+          stage,
+          error_category: timedOut ? "timeout" : "response_read_exception",
+          upstream_status: response.status,
+          exception_name: safeExceptionName(error),
+        },
       );
     }
   } finally {
@@ -407,56 +523,49 @@ async function queryOsv(dependencies: Dependency[]): Promise<unknown> {
   }
 }
 
+async function queryOsv(
+  dependencies: Dependency[],
+): Promise<{ payload: unknown; status: number }> {
+  return requestOsvJson(
+    "https://api.osv.dev/v1/querybatch",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        queries: dependencies.map(({ name, version }) => ({
+          package: { name, ecosystem: "PyPI" },
+          version,
+        })),
+      }),
+    },
+    MAX_RESPONSE_BYTES,
+    "osv.querybatch",
+  );
+}
+
 async function queryAdvisory(id: string): Promise<OsvAdvisory> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8_000);
+  const { payload, status } = await requestOsvJson(
+    `https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`,
+    { method: "GET", headers: { Accept: "application/json" } },
+    64_000,
+    "osv.advisory",
+  );
   try {
-    let response: Response;
-    try {
-      response = await fetch(
-        `https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`,
-        {
-          method: "GET",
-          headers: { Accept: "application/json" },
-          redirect: "error",
-          signal: controller.signal,
-        },
-      );
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError")
-        throw error;
-      throw new RequestError(
-        502,
-        "upstream_unavailable",
-        "The advisory service could not be reached.",
-      );
-    }
-    if (response.status === 429)
-      throw new RequestError(
-        429,
-        "upstream_rate_limited",
-        "OSV is rate-limiting requests.",
-      );
-    if (!response.ok)
-      throw new RequestError(
-        502,
-        "upstream_unavailable",
-        "The advisory service could not complete the request.",
-      );
-    try {
-      return parseAdvisory(await readUpstreamJson(response, 64_000));
-    } catch (error) {
-      if (error instanceof RequestError) throw error;
-      if (error instanceof DOMException && error.name === "AbortError")
-        throw error;
-      throw new RequestError(
-        502,
-        "upstream_invalid",
-        "The advisory service returned an invalid response.",
-      );
-    }
-  } finally {
-    clearTimeout(timeout);
+    return parseAdvisory(payload);
+  } catch {
+    throw upstreamFailure(
+      502,
+      "upstream_invalid",
+      "The advisory service returned an invalid response.",
+      {
+        stage: "osv.advisory",
+        error_category: "invalid_response",
+        upstream_status: status,
+      },
+    );
   }
 }
 
@@ -464,6 +573,7 @@ async function handleAdvisories(
   request: Request,
   env: Environment,
 ): Promise<Response> {
+  let activeStage: OsvStage = "osv.querybatch";
   try {
     let rateLimit: { success: boolean };
     try {
@@ -537,21 +647,22 @@ async function handleAdvisories(
     }
     const dependencies = validateBody(parsed);
     let upstream: unknown;
+    let upstreamStatus: number;
     try {
-      upstream = await queryOsv(dependencies);
+      const result = await queryOsv(dependencies);
+      upstream = result.payload;
+      upstreamStatus = result.status;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      if (error instanceof DOMException && error.name === "AbortError") {
-        throw new RequestError(
-          504,
-          "upstream_timeout",
-          "The advisory service timed out.",
-        );
-      }
-      throw new RequestError(
+      throw upstreamFailure(
         502,
         "upstream_invalid",
         "The advisory service returned an invalid response.",
+        {
+          stage: "osv.querybatch",
+          error_category: "invalid_response",
+          exception_name: safeExceptionName(error),
+        },
       );
     }
     if (
@@ -562,10 +673,15 @@ async function handleAdvisories(
       (upstream as { results: unknown[] }).results.length !==
         dependencies.length
     ) {
-      throw new RequestError(
+      throw upstreamFailure(
         502,
         "upstream_invalid",
         "The advisory service returned an invalid response.",
+        {
+          stage: "osv.querybatch",
+          error_category: "invalid_response",
+          upstream_status: upstreamStatus,
+        },
       );
     }
 
@@ -578,10 +694,15 @@ async function handleAdvisories(
         result === null ||
         Array.isArray(result)
       ) {
-        throw new RequestError(
+        throw upstreamFailure(
           502,
           "upstream_invalid",
           "The advisory service returned an invalid response.",
+          {
+            stage: "osv.querybatch",
+            error_category: "invalid_response",
+            upstream_status: upstreamStatus,
+          },
         );
       }
       const resultRecord = result as Record<string, unknown>;
@@ -589,10 +710,15 @@ async function handleAdvisories(
         resultRecord.next_page_token !== undefined &&
         typeof resultRecord.next_page_token !== "string"
       ) {
-        throw new RequestError(
+        throw upstreamFailure(
           502,
           "upstream_invalid",
           "The advisory service returned an invalid response.",
+          {
+            stage: "osv.querybatch",
+            error_category: "invalid_response",
+            upstream_status: upstreamStatus,
+          },
         );
       }
       if (resultRecord.next_page_token !== undefined) hasMore = true;
@@ -602,10 +728,15 @@ async function handleAdvisories(
         continue;
       }
       if (!Array.isArray(vulns)) {
-        throw new RequestError(
+        throw upstreamFailure(
           502,
           "upstream_invalid",
           "The advisory service returned an invalid response.",
+          {
+            stage: "osv.querybatch",
+            error_category: "invalid_response",
+            upstream_status: upstreamStatus,
+          },
         );
       }
       const ids = vulns.map((item) => {
@@ -616,10 +747,15 @@ async function handleAdvisories(
           typeof (item as { id?: unknown }).id !== "string" ||
           !ADVISORY_ID_PATTERN.test((item as { id: string }).id)
         ) {
-          throw new RequestError(
+          throw upstreamFailure(
             502,
             "upstream_invalid",
             "The advisory service returned an invalid response.",
+            {
+              stage: "osv.querybatch",
+              error_category: "invalid_response",
+              upstream_status: upstreamStatus,
+            },
           );
         }
         return (item as { id: string }).id;
@@ -631,6 +767,7 @@ async function handleAdvisories(
     const selectedIds = allIds.slice(0, MAX_DETAILS);
     if (allIds.length > MAX_DETAILS) hasMore = true;
     const details = new Map<string, OsvAdvisory>();
+    activeStage = "osv.advisory";
     for (let start = 0; start < selectedIds.length; start += 10) {
       const batch = selectedIds.slice(start, start + 10);
       const fetched = await Promise.all(
@@ -658,12 +795,18 @@ async function handleAdvisories(
     );
   } catch (error) {
     if (error instanceof RequestError) {
+      if (error.diagnostic) logUpstreamFailure(error.diagnostic);
       return jsonResponse(
         { error: { code: error.code, message: error.message } },
         error.status,
       );
     }
     if (error instanceof DOMException && error.name === "AbortError") {
+      logUpstreamFailure({
+        stage: activeStage,
+        error_category: "timeout",
+        exception_name: error.name,
+      });
       return jsonResponse(
         {
           error: {
