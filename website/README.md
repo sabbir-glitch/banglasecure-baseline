@@ -1,0 +1,76 @@
+# BanglaSecure Baseline website
+
+This React/TypeScript application is a separate demonstration interface for
+the BanglaSecure Baseline Python CLI. It does not execute the CLI, Gitleaks,
+or pip-audit in Cloudflare Workers.
+
+## Local development
+
+Requires Node.js 24 LTS and npm. From this directory:
+
+```powershell
+npm ci
+npm run format:check
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run worker:check
+```
+
+Vite hosts the frontend at `http://127.0.0.1:5173` and proxies `/api` to
+Wrangler's local Worker at port 8787. Build the static assets before starting
+the Worker. In two terminals:
+
+```powershell
+npm run build
+npm run worker:dev
+```
+
+```powershell
+npm run dev
+```
+
+The browser contacts the API only when a visitor explicitly submits supported
+package-name/version pairs after the OSV disclosure. Automated tests stub all
+network requests. No online scan runs automatically on page load or when an
+example is selected.
+
+## Data boundaries
+
+- Dependency manifests are parsed in the browser. The Worker accepts only a
+  bounded list of validated package-name/version pairs and queries the fixed
+  OSV API host. The manifest and other lines are not sent.
+- The browser-local secret quick scan uses selected defensive patterns; it is
+  not Gitleaks. Pasted content and selected files are never sent to the API.
+- DNS challenge tokens are generated using Web Crypto and retained only in
+  page memory. The guided workflow does not publish DNS or perform a web
+  assessment.
+- JSON and SARIF reports are parsed in the browser and are not uploaded or
+  stored by this application.
+- The API has request-size/count limits, bounded upstream calls, response
+  validation, no-store responses, a fixed upstream, and an approximate
+  per-client rate limit of 10 requests per 60 seconds per Cloudflare location.
+  Cloudflare's Rate Limiting API is not a strict global quota; cross-location
+  limits require a separate durable design and are not configured here.
+- Cloudflare necessarily handles normal connection metadata for hosted
+  requests. The rate-limit key uses Cloudflare's client-address header; the
+  Worker does not log the address or include it in OSV requests.
+
+## Cloudflare Workers deployment
+
+`wrangler.jsonc` configures one Worker, static assets from `dist/`, SPA
+fallback, Worker-first routing for `/api` only, `workers_dev`, and a Cloudflare
+Rate Limiting binding. The configured namespace ID must be unique in the
+deploying account; change it if it conflicts with another rate-limit namespace. No account
+binding, database, secret, custom domain, or paid service is required by the
+application. After installing dependencies, building, and authenticating
+Wrangler for an authorized Cloudflare account, run:
+
+```powershell
+npm run deploy
+```
+
+The command publishes to that account's `workers.dev` address. Account access
+and deployment approval remain operator responsibilities; building locally
+does not deploy the site.
