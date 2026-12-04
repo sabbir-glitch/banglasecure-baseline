@@ -240,6 +240,64 @@ workflow does not upload SARIF or create GitHub Code Scanning alerts.
 
 - SARIF upload to GitHub Code Scanning.
 
+## Separate website and interactive demo
+
+The `website/` directory is a separate React and TypeScript application. It
+does not run the Python CLI on a server and does not replace the CLI:
+
+- The dependency quick check parses exact pinned Python requirements in the
+  browser. After an explicit click acknowledging disclosure, it sends only
+  supported package-name/version pairs to the same-origin Worker, which
+  queries the fixed OSV API. This narrower lookup is not equivalent to
+  `pip-audit`; unsupported lines and incomplete results are reported as such.
+- The browser-local secret quick scan checks a small documented pattern set
+  in the browser. Text and selected files are not sent to the Worker. It is
+  not a Gitleaks scan; use the local CLI for Gitleaks and optional Git-history
+  scanning.
+- The website's web configuration flow generates the CLI's DNS verification
+  token locally and prepares its command. It does not publish DNS or assess a
+  website. Real web checks still require the CLI's DNS verification and
+  explicit `--allow-network` consent.
+- JSON and SARIF reports are validated and explored locally in the browser.
+  Reports are not uploaded or saved by the website.
+
+Run the frontend from PowerShell or a Unix shell:
+
+```text
+cd website
+npm ci
+npm run format:check
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run worker:check
+```
+
+For local Worker-backed development, build the assets first, start
+`npm run worker:dev` in one terminal, and run `npm run dev` in a second
+terminal. Vite proxies only `/api` to the local Worker on port 8787. The
+advisory endpoint contacts OSV only after a visitor submits package pairs
+through the explicit consent action; automated tests mock all upstream calls.
+
+The Worker serves the static SPA and exposes only
+`POST /api/dependency-advisories`. Its upstream host is fixed to `api.osv.dev`;
+it is not a general-purpose URL proxy. Request size and package count are
+bounded, upstream responses are validated, results use `no-store`, and
+security headers are applied. A Cloudflare Rate Limiting binding limits
+requests approximately per client and Cloudflare location. It is not a strict
+global quota; no paid durable global limiter is configured.
+Cloudflare processes ordinary connection metadata, including a client address
+for this approximate rate-limit key; the Worker does not log it or send it to
+OSV.
+
+To deploy the website to the account's `workers.dev` subdomain, install the
+Node.js 24 LTS toolchain, run `npm ci` and `npm run build`, authenticate using
+the Cloudflare Wrangler instructions, then run `npm run deploy` from
+`website/`. The configuration enables `workers_dev` and does not require a
+custom domain or paid service. Account authorization is required. No website
+deployment is implied by a successful local build.
+
 ## Security and privacy
 
 The tool is intended for repositories and infrastructure that the operator
