@@ -42,6 +42,11 @@ function advisoryFetchMock() {
       const url = String(input);
       if (url === "https://api.osv.dev/v1/querybatch") {
         expect(init?.method).toBe("POST");
+        expect(init?.headers).toEqual({
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        });
+        expect(init?.redirect).toBe("error");
         return Response.json({
           results: [{ vulns: [{ id: "PYSEC-2024-1" }] }],
         });
@@ -197,7 +202,14 @@ describe("dependency advisory Worker endpoint", () => {
     });
     advisoryRequest.headers.set("CF-Connecting-IP", "203.0.113.8");
     const response = await worker.fetch(advisoryRequest, environment);
-    const body = await response.json();
+    const body = (await response.json()) as {
+      status: string;
+      dependencies: {
+        name: string;
+        version: string;
+        advisories: { id: string }[];
+      }[];
+    };
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -244,6 +256,60 @@ describe("dependency advisory Worker endpoint", () => {
     });
   });
 
+  it("returns a successful empty result when the batch query has no advisories", async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({ results: [{ vulns: [] }] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: "complete",
+      dependencies: [
+        {
+          name: "requests",
+          version: "2.31.0",
+          status: "complete",
+          advisories: [],
+        },
+      ],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retrieves and returns multiple advisory details", async () => {
+    const ids = ["PYSEC-2024-1", "PYSEC-2024-2"];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://api.osv.dev/v1/querybatch")
+        return Response.json({
+          results: [{ vulns: ids.map((id) => ({ id })) }],
+        });
+      const id = url.split("/").at(-1);
+      if (id && ids.includes(id))
+        return Response.json({ id, aliases: [], affected: [], references: [] });
+      throw new Error("Unapproved upstream URL was requested.");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    const body = (await response.json()) as {
+      dependencies: { advisories: { id: string }[] }[];
+    };
+    expect(response.status).toBe(200);
+    expect(body.dependencies[0].advisories.map((item) => item.id)).toEqual(ids);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("marks paginated results partial and does not misreport them as clean", async () => {
     vi.stubGlobal(
       "fetch",
@@ -266,6 +332,7 @@ describe("dependency advisory Worker endpoint", () => {
   });
 
   it("returns an explicit failure for malformed upstream response", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => Response.json({ results: [] })),
@@ -278,6 +345,212 @@ describe("dependency advisory Worker endpoint", () => {
     );
     expect(response.status).toBe(502);
     expect(await errorCode(response)).toBe("upstream_invalid");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.querybatch",
+      error_category: "invalid_response",
+      upstream_status: 200,
+    });
+  });
+
+  it("classifies a malformed vulns field as an invalid batch response", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ results: [{ vulns: "not-an-array" }] }),
+      ),
+    );
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(502);
+    expect(await errorCode(response)).toBe("upstream_invalid");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.querybatch",
+      error_category: "invalid_response",
+      upstream_status: 200,
+    });
+  });
+
+  it("classifies a batch network exception and logs only safe metadata", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("private network and request diagnostic");
+      }),
+    );
+    const privatePackageName = "private-manifest-sentinel";
+    const response = await worker.fetch(
+      request(
+        JSON.stringify({
+          dependencies: [{ name: privatePackageName, version: "1.2.3" }],
+        }),
+        { contentType: "application/json" },
+      ),
+      environment,
+    );
+    const publicBody = await response.text();
+    expect(response.status).toBe(502);
+    expect(publicBody).not.toContain("private network and request diagnostic");
+    expect(publicBody).not.toContain(privatePackageName);
+    expect(log).toHaveBeenCalledTimes(1);
+    const logLine = String(log.mock.calls[0][0]);
+    const diagnostic = JSON.parse(logLine) as Record<string, unknown>;
+    expect(diagnostic).toMatchObject({
+      event: "osv_upstream_failure",
+      stage: "osv.querybatch",
+      error_category: "network_exception",
+      exception_name: "TypeError",
+    });
+    expect(typeof diagnostic.timestamp).toBe("string");
+    expect(Date.parse(diagnostic.timestamp as string)).not.toBeNaN();
+    expect(logLine).not.toContain("private network and request diagnostic");
+    expect(logLine).not.toContain(privatePackageName);
+  });
+
+  it.each([403, 500, 503])(
+    "records an upstream HTTP %i status without exposing its body",
+    async (status) => {
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("sensitive upstream body", { status })),
+      );
+      const response = await worker.fetch(
+        request(JSON.stringify(validDependency), {
+          contentType: "application/json",
+        }),
+        environment,
+      );
+      expect(response.status).toBe(502);
+      expect(await response.text()).not.toContain("sensitive upstream body");
+      const line = String(log.mock.calls[0][0]);
+      expect(JSON.parse(line)).toMatchObject({
+        stage: "osv.querybatch",
+        error_category: "http_error",
+        upstream_status: status,
+      });
+      expect(line).not.toContain("sensitive upstream body");
+    },
+  );
+
+  it("records HTTP 429 distinctly", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 429 })),
+    );
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(429);
+    expect(await errorCode(response)).toBe("upstream_rate_limited");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.querybatch",
+      error_category: "http_429",
+      upstream_status: 429,
+    });
+  });
+
+  it("records timeout classification and exception name", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new DOMException("request aborted", "AbortError");
+      }),
+    );
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(504);
+    expect(await errorCode(response)).toBe("upstream_timeout");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.querybatch",
+      error_category: "timeout",
+      exception_name: "AbortError",
+    });
+  });
+
+  it("classifies malformed JSON and records the successful HTTP status", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{")),
+    );
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(502);
+    expect(await errorCode(response)).toBe("upstream_invalid");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.querybatch",
+      error_category: "malformed_json",
+      upstream_status: 200,
+    });
+  });
+
+  it("classifies an oversized upstream batch response", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("x".repeat(512_001))),
+    );
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(502);
+    expect(await errorCode(response)).toBe("upstream_invalid");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.querybatch",
+      error_category: "response_too_large",
+      upstream_status: 200,
+    });
+  });
+
+  it("classifies advisory-detail retrieval failures at the detail stage", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "https://api.osv.dev/v1/querybatch")
+          return Response.json({
+            results: [{ vulns: [{ id: "PYSEC-2024-1" }] }],
+          });
+        return new Response("sensitive detail body", { status: 503 });
+      }),
+    );
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    expect(response.status).toBe(502);
+    expect(await response.text()).not.toContain("sensitive detail body");
+    expect(JSON.parse(String(log.mock.calls[0][0]))).toMatchObject({
+      stage: "osv.advisory",
+      error_category: "http_error",
+      upstream_status: 503,
+    });
   });
 
   it("distinguishes upstream rate limiting, service failure and timeout", async () => {
