@@ -142,16 +142,26 @@ protection), and SPF/DMARC TXT records. It does not enumerate DKIM selectors,
 follow redirects, crawl pages, submit forms, authenticate, modify the site,
 or use a central scanning service.
 
+SPF and DMARC checks distinguish missing, duplicate, malformed, weak, and
+unsupported records from records with supported basic structure. They do not
+resolve SPF mechanisms, enforce DNS lookup limits, verify sender alignment, or
+test mail delivery. Header checks validate a bounded subset of HSTS, CSP,
+X-Content-Type-Options, X-Frame-Options, Referrer-Policy, and
+Permissions-Policy syntax. Unknown policies are reported as unsupported rather
+than accepted. A structurally acceptable result is not a judgment that the
+policy is effective for a particular application or that the site is secure.
+
 DNS lookups have bounded per-query timeouts and the assessment has a finite
 overall timeout. HTTPS connects to a previously resolved, globally routable
 IP address while retaining the domain for SNI, certificate hostname
 verification, and the HTTP Host header. Private, reserved, and other
 non-global addresses are rejected. Redirects are not followed. TLS
-certificate validation remains enabled. Response bodies and sensitive
-response headers are not retained or displayed; findings contain check
-metadata only. A certificate expiring within 30 days is reported as a
-configuration finding. DNS verification, record lookups, and HTTPS/TLS checks
-contact the target's DNS infrastructure or HTTPS endpoint.
+certificate validation remains enabled. Response bodies are not retained.
+Selected security-header values are held transiently for local assessment and
+are not included in findings; other response headers are not retained. A
+certificate expiring within 30 days is reported as a configuration finding.
+DNS verification, record lookups, and HTTPS/TLS checks contact the target's
+DNS infrastructure or HTTPS endpoint.
 
 The checks are a limited configuration baseline, not a penetration test and
 not proof that a website is secure. Findings use unassessed severity unless a
