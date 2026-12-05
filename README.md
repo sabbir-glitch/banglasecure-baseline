@@ -301,6 +301,28 @@ Cloudflare processes ordinary connection metadata, including a client address
 for this approximate rate-limit key; the Worker does not log it or send it to
 OSV.
 
+For upstream failures, the Worker emits a JSON `osv_upstream_failure` event
+with `stage`, `error_category`, and a timestamp. Stages are `osv.querybatch`
+and `osv.advisory`. Categories include `network_exception`, `redirect`,
+`http_error`, `http_429`, `timeout`, `response_read_exception`,
+`malformed_json`, `invalid_response`, and `response_too_large`; HTTP and
+response failures may include `upstream_status`. Redirects are not followed;
+when a valid HTTPS destination is available, the log includes only its
+validated `redirect_hostname`, never the full URL. Network exceptions include
+only a validated `exception_name` and may include `network_error_code` and
+`network_error_category` from a fixed allowlist. Codes are `ENOTFOUND`,
+`EAI_AGAIN`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
+`UND_ERR_CONNECT_TIMEOUT`, `UND_ERR_HEADERS_TIMEOUT`, `UND_ERR_SOCKET`,
+`CERT_HAS_EXPIRED`, `DEPTH_ZERO_SELF_SIGNED_CERT`,
+`SELF_SIGNED_CERT_IN_CHAIN`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE`,
+`ERR_TLS_CERT_ALTNAME_INVALID`, and `ERR_SSL_WRONG_VERSION_NUMBER`. Their
+categories are `dns_lookup_failed`, `dns_temporary_failure`,
+`connection_refused`, `connection_reset`, `connection_timeout`,
+`response_timeout`, `connection_failure`, `tls_certificate_error`, and
+`tls_protocol_error`. These categories are diagnostic clues, not proof of a
+single root cause. Logs exclude raw messages, causes, request/response bodies,
+headers, dependency pairs, and stack traces.
+
 To deploy the website to the account's `workers.dev` subdomain, install the
 Node.js 24 LTS toolchain, run `npm ci` and `npm run build`, authenticate using
 the Cloudflare Wrangler instructions, then run `npm run deploy` from

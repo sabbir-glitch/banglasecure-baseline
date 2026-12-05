@@ -84,6 +84,48 @@ describe("website navigation and guided workflows", () => {
     );
   });
 
+  it("supports roving tab focus, wrapping, Home, End, and panel relationships", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const tabs = screen.getAllByRole("tab");
+
+    const expectSelectedTab = (selectedIndex: number) => {
+      tabs.forEach((tab, index) => {
+        expect(tab).toHaveAttribute(
+          "aria-selected",
+          index === selectedIndex ? "true" : "false",
+        );
+        expect(tab).toHaveAttribute(
+          "tabindex",
+          index === selectedIndex ? "0" : "-1",
+        );
+        const panel = document.getElementById(
+          tab.getAttribute("aria-controls") ?? "",
+        );
+        expect(panel).not.toBeNull();
+        expect(panel).toHaveAttribute("aria-labelledby", tab.id);
+        if (index === selectedIndex) expect(panel).toBeVisible();
+        else expect(panel).not.toBeVisible();
+      });
+      expect(tabs[selectedIndex]).toHaveFocus();
+    };
+
+    await user.click(tabs[0]);
+    expectSelectedTab(0);
+    await user.keyboard("{ArrowRight}");
+    expectSelectedTab(1);
+    await user.keyboard("{ArrowRight}");
+    expectSelectedTab(2);
+    await user.keyboard("{ArrowRight}");
+    expectSelectedTab(0);
+    await user.keyboard("{ArrowLeft}");
+    expectSelectedTab(2);
+    await user.keyboard("{Home}");
+    expectSelectedTab(0);
+    await user.keyboard("{End}");
+    expectSelectedTab(2);
+  });
+
   it("requires an explicit action and sends only parsed package/version pairs", async () => {
     const user = userEvent.setup();
     const fetchMock = installFetch(jsonResponse(noAdvisories));

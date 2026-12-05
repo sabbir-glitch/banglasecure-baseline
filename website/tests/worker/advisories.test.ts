@@ -212,6 +212,9 @@ describe("dependency advisory Worker endpoint", () => {
     };
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Strict-Transport-Security")).toBe(
+      "max-age=31536000",
+    );
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(response.headers.get("Access-Control-Allow-Origin")).toBeNull();
     expect(body).toMatchObject({
@@ -733,6 +736,11 @@ describe("dependency advisory Worker endpoint", () => {
   });
 
   it("rejects unknown API paths and applies security headers to static assets", async () => {
+    environment.ASSETS.fetch.mockResolvedValueOnce(
+      new Response("asset", {
+        headers: { "Strict-Transport-Security": "max-age=0" },
+      }),
+    );
     const missing = await worker.fetch(
       new Request("https://demo.example/api/not-a-route"),
       environment,
@@ -749,6 +757,9 @@ describe("dependency advisory Worker endpoint", () => {
     );
     expect(asset.headers.get("Content-Security-Policy")).toContain(
       "default-src 'none'",
+    );
+    expect(asset.headers.get("Strict-Transport-Security")).toBe(
+      "max-age=31536000",
     );
     expect(asset.headers.get("X-Frame-Options")).toBe("DENY");
     expect(environment.ASSETS.fetch).toHaveBeenCalledTimes(1);

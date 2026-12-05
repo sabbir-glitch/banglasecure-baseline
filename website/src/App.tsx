@@ -1,5 +1,9 @@
 import { useMemo, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import type {
+  ChangeEvent,
+  FormEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import {
   MAX_ADVISORY_DEPENDENCIES,
   parseRequirementsManifest,
@@ -114,6 +118,11 @@ type AdvisoryResponse = {
   dependencies: AdvisoryResult[];
 };
 type DemoTab = "dependencies" | "secrets" | "web";
+const DEMO_TABS: { id: DemoTab; label: string }[] = [
+  { id: "dependencies", label: "Dependency advisory" },
+  { id: "secrets", label: "Browser-local secrets" },
+  { id: "web", label: "Authorised web setup" },
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -414,6 +423,39 @@ function App() {
   const reportInput = useRef<HTMLInputElement>(null);
   const secretInput = useRef<HTMLInputElement>(null);
   const dependencyInput = useRef<HTMLInputElement>(null);
+  const demoTabRefs = useRef<Record<DemoTab, HTMLButtonElement | null>>({
+    dependencies: null,
+    secrets: null,
+    web: null,
+  });
+
+  function handleDemoTabKeyDown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    currentTab: DemoTab,
+  ) {
+    const currentIndex = DEMO_TABS.findIndex(({ id }) => id === currentTab);
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+        nextIndex = (currentIndex + 1) % DEMO_TABS.length;
+        break;
+      case "ArrowLeft":
+        nextIndex = (currentIndex + DEMO_TABS.length - 1) % DEMO_TABS.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = DEMO_TABS.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const nextTab = DEMO_TABS[nextIndex].id;
+    setActiveTab(nextTab);
+    demoTabRefs.current[nextTab]?.focus();
+  }
 
   const categories = useMemo(
     () =>
@@ -874,517 +916,510 @@ function App() {
                 role="tablist"
                 aria-label="Interactive security demonstration"
               >
-                {(
-                  [
-                    ["dependencies", "Dependency advisory"],
-                    ["secrets", "Browser-local secrets"],
-                    ["web", "Authorised web setup"],
-                  ] as [DemoTab, string][]
-                ).map(([id, label]) => (
+                {DEMO_TABS.map(({ id, label }) => (
                   <button
                     key={id}
+                    ref={(element) => {
+                      demoTabRefs.current[id] = element;
+                    }}
+                    id={`${id}-tab`}
                     type="button"
                     role="tab"
                     aria-selected={activeTab === id}
                     aria-controls={`${id}-panel`}
+                    tabIndex={activeTab === id ? 0 : -1}
                     onClick={() => setActiveTab(id)}
+                    onKeyDown={(event) => handleDemoTabKeyDown(event, id)}
                   >
                     {label}
                   </button>
                 ))}
               </div>
 
-              {activeTab === "dependencies" && (
-                <section
-                  id="dependencies-panel"
-                  role="tabpanel"
-                  className="demo-panel"
-                  aria-label="Dependency advisory quick check"
-                >
-                  <div className="panel-intro">
-                    <span className="panel-kicker">
-                      SUPPLEMENTARY ONLINE LOOKUP
-                    </span>
-                    <h3>Check exact Python version pins with OSV</h3>
-                    <p>
-                      Only direct <code>name==version</code> lines are sent
-                      after consent. Ranges, markers, URLs, and dynamic
-                      declarations are listed as unsupported—not guessed.
-                    </p>
-                  </div>
-                  <div className="privacy-callout">
-                    <strong>Before you continue:</strong> package names and
-                    exact versions will be sent to <code>api.osv.dev</code>. No
-                    full manifest, files, source, credentials, or report are
-                    sent.
-                  </div>
-                  <form onSubmit={runDependencyLookup} className="form-stack">
-                    <label htmlFor="requirements-input">
-                      Requirements-style manifest{" "}
-                      <span className="muted">
-                        (up to 16 KiB; max {MAX_ADVISORY_DEPENDENCIES} checked
-                        pins)
-                      </span>
-                    </label>
-                    <textarea
-                      id="requirements-input"
-                      rows={6}
-                      value={requirements}
-                      onChange={(event) => {
-                        setRequirements(event.target.value);
-                        setDependencyResult(null);
-                        setDependencyUnsupported([]);
-                        setDependencyStatus("");
-                      }}
-                      placeholder={"requests==2.31.0\n# add exact pins here"}
-                      spellCheck={false}
-                    />
-                    <input
-                      ref={dependencyInput}
-                      className="visually-hidden"
-                      type="file"
-                      accept=".txt,text/plain"
-                      onChange={loadDependencyFile}
-                      aria-label="Select a requirements text file"
-                    />
-                    <div className="form-actions">
-                      <button
-                        type="button"
-                        className="button button-outline"
-                        onClick={() => dependencyInput.current?.click()}
-                      >
-                        Choose .txt file
-                      </button>
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => {
-                          setRequirements(SYNTHETIC_REQUIREMENTS);
-                          setDependencyResult(null);
-                          setDependencyStatus(
-                            "Synthetic manifest loaded. No lookup has run.",
-                          );
-                        }}
-                      >
-                        Load synthetic input
-                      </button>
-                      <button
-                        className="button button-primary"
-                        type="submit"
-                        disabled={dependencyLoading}
-                      >
-                        {dependencyLoading ? "Checking…" : "Agree & check OSV"}
-                      </button>
-                    </div>
-                  </form>
-                  <p className="status-line" role="status" aria-live="polite">
-                    {dependencyStatus || "No request has been made."}
+              <section
+                hidden={activeTab !== "dependencies"}
+                id="dependencies-panel"
+                role="tabpanel"
+                className="demo-panel"
+                aria-labelledby="dependencies-tab"
+                tabIndex={0}
+              >
+                <div className="panel-intro">
+                  <span className="panel-kicker">
+                    SUPPLEMENTARY ONLINE LOOKUP
+                  </span>
+                  <h3>Check exact Python version pins with OSV</h3>
+                  <p>
+                    Only direct <code>name==version</code> lines are sent after
+                    consent. Ranges, markers, URLs, and dynamic declarations are
+                    listed as unsupported—not guessed.
                   </p>
-                  {dependencyUnsupported.length > 0 && (
-                    <div className="notice notice-warning">
-                      <strong>
-                        Partial scope — {dependencyUnsupported.length}{" "}
-                        unsupported line(s)
-                      </strong>
-                      <ul>
-                        {dependencyUnsupported.map((entry) => (
-                          <li key={`${entry.line}-${entry.reason}`}>
-                            Line {entry.line}: {entry.reason}
-                          </li>
-                        ))}
-                      </ul>
-                      Unsupported entries were not sent. This result cannot be
-                      called a complete audit.
-                    </div>
-                  )}
-                  {dependencyResult && (
-                    <div className="results-block" aria-live="polite">
-                      <div className="result-summary">
-                        <CountCard
-                          label="Pinned versions checked"
-                          value={dependencyResult.dependencies.length}
-                        />
-                        <CountCard
-                          label="Matching advisories returned"
-                          value={findingTotal}
-                        />
-                        <CountCard
-                          label="Unsupported lines"
-                          value={dependencyUnsupported.length}
-                        />
-                      </div>
-                      <div
-                        className={`notice ${dependencyResult.status === "partial" || dependencyUnsupported.length ? "notice-warning" : "notice-success"}`}
-                      >
-                        <strong>
-                          {dependencyResult.status === "partial" ||
-                          dependencyUnsupported.length
-                            ? "Partially completed"
-                            : findingTotal
-                              ? "Completed with matching advisories"
-                              : "Completed with no matching advisories"}
-                        </strong>
-                        <p>
-                          No matching result is not proof of safety; this
-                          supplementary check only covers the supported exact
-                          pins.
-                        </p>
-                      </div>
-                      {dependencyResult.dependencies.map((dependency) => (
-                        <article
-                          key={`${dependency.name}@${dependency.version}`}
-                          className="advisory-dependency"
-                        >
-                          <h4>
-                            {dependency.name} <code>{dependency.version}</code>
-                          </h4>
-                          {dependency.status === "partial" && (
-                            <p className="warning-text">
-                              Some OSV results are paginated; this package
-                              result is incomplete.
-                            </p>
-                          )}
-                          {!dependency.advisories.length && (
-                            <p>
-                              No matching advisory IDs were returned for this
-                              exact query.
-                            </p>
-                          )}
-                          {dependency.advisories.map((advisory) => (
-                            <div key={advisory.id} className="advisory-card">
-                              <div className="advisory-title">
-                                <strong>{advisory.id}</strong>
-                                {advisory.severities.map((severity) => (
-                                  <span
-                                    className="severity-score"
-                                    key={`${severity.type}-${severity.score}`}
-                                  >
-                                    {severity.type}: {severity.score}
-                                  </span>
-                                ))}
-                              </div>
-                              {advisory.aliases.length > 0 && (
-                                <p>Aliases: {advisory.aliases.join(", ")}</p>
-                              )}
-                              <p>
-                                {advisory.summary ||
-                                  "Advisory summary unavailable from OSV."}
-                              </p>
-                              <p className="muted">
-                                Published: {advisory.published || "unavailable"}{" "}
-                                · Modified: {advisory.modified || "unavailable"}
-                              </p>
-                              {advisory.affected.map((affected, index) => (
-                                <div
-                                  className="affected-block"
-                                  key={`${affected.package}-${index}`}
-                                >
-                                  <strong>
-                                    Affected package record: {affected.package}
-                                  </strong>
-                                  {affected.ranges
-                                    .flatMap((range) => safeRangeSummary(range))
-                                    .map((event, eventIndex) => (
-                                      <span key={`${event}-${eventIndex}`}>
-                                        {event}
-                                      </span>
-                                    ))}
-                                  {affected.ranges.length === 0 && (
-                                    <span>Range details unavailable.</span>
-                                  )}
-                                </div>
-                              ))}
-                              {advisory.references.map((reference) => (
-                                <a
-                                  key={reference}
-                                  href={reference}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  {reference}
-                                </a>
-                              ))}
-                              <p className="advisory-next-step">
-                                Next step: review the published advisory and
-                                compare its affected ranges with your use;
-                                follow the upstream maintainer's guidance for
-                                any confirmed fix.
-                              </p>
-                            </div>
-                          ))}
-                        </article>
-                      ))}
-                      <button
-                        type="button"
-                        className="button button-outline"
-                        onClick={downloadAdvisoryResults}
-                      >
-                        Download this supplementary result JSON
-                      </button>
-                    </div>
-                  )}
-                </section>
-              )}
-
-              {activeTab === "secrets" && (
-                <section
-                  id="secrets-panel"
-                  role="tabpanel"
-                  className="demo-panel"
-                  aria-label="Browser-local secret quick scan"
-                >
-                  <div className="panel-intro">
-                    <span className="panel-kicker">
-                      BROWSER ONLY · NO UPLOAD
+                </div>
+                <div className="privacy-callout">
+                  <strong>Before you continue:</strong> package names and exact
+                  versions will be sent to <code>api.osv.dev</code>. No full
+                  manifest, files, source, credentials, or report are sent.
+                </div>
+                <form onSubmit={runDependencyLookup} className="form-stack">
+                  <label htmlFor="requirements-input">
+                    Requirements-style manifest{" "}
+                    <span className="muted">
+                      (up to 16 KiB; max {MAX_ADVISORY_DEPENDENCIES} checked
+                      pins)
                     </span>
-                    <h3>Browser-local secret quick scan</h3>
-                    <p>
-                      This is a limited browser-side pattern scan, not a
-                      Gitleaks scan. For the comprehensive supported local
-                      secret scan, use the BanglaSecure CLI with Gitleaks
-                      installed.
-                    </p>
-                  </div>
-                  <div className="privacy-callout">
-                    <strong>Local handling:</strong> pasted text and selected
-                    files are analyzed in this browser tab only. Inputs are not
-                    stored in browser storage or sent to the Worker. Clear
-                    removes the current text and findings from page state.
-                  </div>
-                  <label htmlFor="secret-text">
-                    Paste synthetic sample text or your own text (max 1 MiB)
                   </label>
                   <textarea
-                    id="secret-text"
-                    rows={7}
-                    value={secretText}
+                    id="requirements-input"
+                    rows={6}
+                    value={requirements}
                     onChange={(event) => {
-                      setSecretText(event.target.value);
-                      setSecretFindings(null);
+                      setRequirements(event.target.value);
+                      setDependencyResult(null);
+                      setDependencyUnsupported([]);
+                      setDependencyStatus("");
                     }}
-                    placeholder="Paste text to inspect locally…"
+                    placeholder={"requests==2.31.0\n# add exact pins here"}
                     spellCheck={false}
                   />
                   <input
-                    ref={secretInput}
+                    ref={dependencyInput}
                     className="visually-hidden"
                     type="file"
-                    multiple
-                    accept=".txt,.py,.js,.ts,.json,.yaml,.yml,.env,text/plain,application/json"
-                    onChange={loadSecretFiles}
-                    aria-label="Select local text files for browser-side analysis"
+                    accept=".txt,text/plain"
+                    onChange={loadDependencyFile}
+                    aria-label="Select a requirements text file"
                   />
                   <div className="form-actions">
                     <button
-                      className="button button-primary"
                       type="button"
-                      onClick={runSecretScan}
-                      disabled={
-                        new TextEncoder().encode(secretText).byteLength >
-                        MAX_SECRET_FILE_BYTES
-                      }
+                      className="button button-outline"
+                      onClick={() => dependencyInput.current?.click()}
                     >
-                      Scan in this browser
+                      Choose .txt file
                     </button>
                     <button
-                      className="button button-outline"
                       type="button"
+                      className="text-button"
                       onClick={() => {
-                        setSecretText(SYNTHETIC_SECRET_TEXT);
-                        setSecretFindings(null);
-                        setSecretStatus(
-                          "Synthetic text loaded. Select scan to run local detectors.",
+                        setRequirements(SYNTHETIC_REQUIREMENTS);
+                        setDependencyResult(null);
+                        setDependencyStatus(
+                          "Synthetic manifest loaded. No lookup has run.",
                         );
                       }}
                     >
                       Load synthetic input
                     </button>
                     <button
-                      className="button button-outline"
-                      type="button"
-                      onClick={() => secretInput.current?.click()}
+                      className="button button-primary"
+                      type="submit"
+                      disabled={dependencyLoading}
                     >
-                      Choose local text files
-                    </button>
-                    <button
-                      className="text-button"
-                      type="button"
-                      onClick={clearSecretScan}
-                    >
-                      Clear input and results
+                      {dependencyLoading ? "Checking…" : "Agree & check OSV"}
                     </button>
                   </div>
-                  {new TextEncoder().encode(secretText).byteLength >
-                    MAX_SECRET_FILE_BYTES && (
-                    <p className="warning-text">
-                      Text exceeds the 1 MiB limit.
-                    </p>
-                  )}
-                  <p className="status-line" role="status" aria-live="polite">
-                    {secretStatus || "No scan has run."}
-                  </p>
-                  {secretFindings && (
-                    <div className="results-block" aria-live="polite">
-                      <div className="notice notice-neutral">
-                        <strong>
-                          {secretFindings.length
-                            ? `${secretFindings.length} pattern match(es)`
-                            : "No supported pattern matched"}
-                        </strong>
-                        <p>
-                          A no-match result does not prove that the text
-                          contains no secrets. This limited detector set does
-                          not include Gitleaks rules, entropy checks, or Git
-                          history.
-                        </p>
-                      </div>
-                      {secretFindings.map((finding, index) => (
-                        <article
-                          className="secret-result"
-                          key={`${finding.filename}-${finding.line}-${finding.category}-${index}`}
-                        >
-                          <span className="severity severity-unassessed">
-                            UNASSESSED
-                          </span>
-                          <div>
-                            <strong>{finding.category}</strong>
-                            <p>
-                              {finding.filename}:{finding.line} ·{" "}
-                              {finding.evidence}
-                            </p>
-                            <p>{finding.explanation}</p>
-                            <p>Next step: {finding.remediation}</p>
-                          </div>
-                        </article>
+                </form>
+                <p className="status-line" role="status" aria-live="polite">
+                  {dependencyStatus || "No request has been made."}
+                </p>
+                {dependencyUnsupported.length > 0 && (
+                  <div className="notice notice-warning">
+                    <strong>
+                      Partial scope — {dependencyUnsupported.length} unsupported
+                      line(s)
+                    </strong>
+                    <ul>
+                      {dependencyUnsupported.map((entry) => (
+                        <li key={`${entry.line}-${entry.reason}`}>
+                          Line {entry.line}: {entry.reason}
+                        </li>
                       ))}
-                    </div>
-                  )}
-                  <p className="muted file-limits">
-                    File limits: {MAX_SECRET_FILES} text files, 1 MiB per file,
-                    3 MiB combined. Unsupported file content is not submitted
-                    elsewhere.
-                  </p>
-                </section>
-              )}
-
-              {activeTab === "web" && (
-                <section
-                  id="web-panel"
-                  role="tabpanel"
-                  className="demo-panel"
-                  aria-label="Authorised website verification setup"
-                >
-                  <div className="panel-intro">
-                    <span className="panel-kicker">
-                      LOCAL PREPARATION · NO NETWORK REQUEST
-                    </span>
-                    <h3>Prepare a DNS ownership challenge</h3>
-                    <p>
-                      This browser workflow creates a local token using Web
-                      Crypto. It does not publish DNS or assess a domain. A
-                      matching TXT record proves record control only—not legal
-                      authorisation for every test.
-                    </p>
+                    </ul>
+                    Unsupported entries were not sent. This result cannot be
+                    called a complete audit.
                   </div>
-                  <form
-                    onSubmit={makeChallenge}
-                    className="form-actions challenge-form"
-                  >
-                    <label htmlFor="challenge-domain">
-                      Public hostname you own or are authorised to assess
-                    </label>
-                    <div className="inline-input">
-                      <input
-                        id="challenge-domain"
-                        value={challengeDomain}
-                        onChange={(event) =>
-                          setChallengeDomain(event.target.value)
-                        }
-                        placeholder="example.org"
-                        autoComplete="url"
+                )}
+                {dependencyResult && (
+                  <div className="results-block" aria-live="polite">
+                    <div className="result-summary">
+                      <CountCard
+                        label="Pinned versions checked"
+                        value={dependencyResult.dependencies.length}
                       />
-                      <button className="button button-primary" type="submit">
-                        Generate local token
-                      </button>
+                      <CountCard
+                        label="Matching advisories returned"
+                        value={findingTotal}
+                      />
+                      <CountCard
+                        label="Unsupported lines"
+                        value={dependencyUnsupported.length}
+                      />
                     </div>
-                  </form>
-                  {challengeError && (
-                    <p className="error-text" role="alert">
-                      {challengeError}
-                    </p>
-                  )}
-                  {challenge && (
-                    <div className="challenge-result">
-                      <p className="notice notice-neutral">
-                        No DNS lookup or website assessment has been performed.
-                        Publish this TXT record, wait for propagation, then run
-                        the CLI yourself.
-                      </p>
-                      <label>Record name</label>
-                      <div className="copy-row">
-                        <code>{challenge.recordName}</code>
-                        <CopyButton value={challenge.recordName} />
-                      </div>
-                      <label>Record value</label>
-                      <div className="copy-row">
-                        <code>{challenge.token}</code>
-                        <CopyButton value={challenge.token} />
-                      </div>
-                      <p>
-                        Publish as:{" "}
-                        <code>
-                          {challenge.recordName} TXT "{challenge.token}"
-                        </code>
-                      </p>
-                      <div className="command-box">
-                        <div>
-                          <span>WINDOWS POWERSHELL</span>
-                          <CopyButton
-                            value={challenge.powershell}
-                            label="Copy command"
-                          />
-                        </div>
-                        <code>{challenge.powershell}</code>
-                      </div>
-                      <div className="command-box">
-                        <div>
-                          <span>UNIX SHELL</span>
-                          <CopyButton
-                            value={challenge.shell}
-                            label="Copy command"
-                          />
-                        </div>
-                        <code>{challenge.shell}</code>
-                      </div>
-                      <p className="muted">
-                        The real command verifies DNS ownership and requires{" "}
-                        <code>--allow-network</code>; it uses the CLI’s address
-                        validation and pinned HTTPS behavior.
-                      </p>
-                    </div>
-                  )}
-                  <div className="sample-area">
-                    <h4>Synthetic website observation</h4>
-                    <p>
-                      This example is fabricated teaching data. No target was
-                      assessed.
-                    </p>
-                    <button
-                      className="button button-outline"
-                      type="button"
-                      onClick={() => setShowSyntheticWeb(!showSyntheticWeb)}
-                      aria-expanded={showSyntheticWeb}
+                    <div
+                      className={`notice ${dependencyResult.status === "partial" || dependencyUnsupported.length ? "notice-warning" : "notice-success"}`}
                     >
-                      {showSyntheticWeb
-                        ? "Hide synthetic example"
-                        : "View synthetic example"}
+                      <strong>
+                        {dependencyResult.status === "partial" ||
+                        dependencyUnsupported.length
+                          ? "Partially completed"
+                          : findingTotal
+                            ? "Completed with matching advisories"
+                            : "Completed with no matching advisories"}
+                      </strong>
+                      <p>
+                        No matching result is not proof of safety; this
+                        supplementary check only covers the supported exact
+                        pins.
+                      </p>
+                    </div>
+                    {dependencyResult.dependencies.map((dependency) => (
+                      <article
+                        key={`${dependency.name}@${dependency.version}`}
+                        className="advisory-dependency"
+                      >
+                        <h4>
+                          {dependency.name} <code>{dependency.version}</code>
+                        </h4>
+                        {dependency.status === "partial" && (
+                          <p className="warning-text">
+                            Some OSV results are paginated; this package result
+                            is incomplete.
+                          </p>
+                        )}
+                        {!dependency.advisories.length && (
+                          <p>
+                            No matching advisory IDs were returned for this
+                            exact query.
+                          </p>
+                        )}
+                        {dependency.advisories.map((advisory) => (
+                          <div key={advisory.id} className="advisory-card">
+                            <div className="advisory-title">
+                              <strong>{advisory.id}</strong>
+                              {advisory.severities.map((severity) => (
+                                <span
+                                  className="severity-score"
+                                  key={`${severity.type}-${severity.score}`}
+                                >
+                                  {severity.type}: {severity.score}
+                                </span>
+                              ))}
+                            </div>
+                            {advisory.aliases.length > 0 && (
+                              <p>Aliases: {advisory.aliases.join(", ")}</p>
+                            )}
+                            <p>
+                              {advisory.summary ||
+                                "Advisory summary unavailable from OSV."}
+                            </p>
+                            <p className="muted">
+                              Published: {advisory.published || "unavailable"} ·
+                              Modified: {advisory.modified || "unavailable"}
+                            </p>
+                            {advisory.affected.map((affected, index) => (
+                              <div
+                                className="affected-block"
+                                key={`${affected.package}-${index}`}
+                              >
+                                <strong>
+                                  Affected package record: {affected.package}
+                                </strong>
+                                {affected.ranges
+                                  .flatMap((range) => safeRangeSummary(range))
+                                  .map((event, eventIndex) => (
+                                    <span key={`${event}-${eventIndex}`}>
+                                      {event}
+                                    </span>
+                                  ))}
+                                {affected.ranges.length === 0 && (
+                                  <span>Range details unavailable.</span>
+                                )}
+                              </div>
+                            ))}
+                            {advisory.references.map((reference) => (
+                              <a
+                                key={reference}
+                                href={reference}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {reference}
+                              </a>
+                            ))}
+                            <p className="advisory-next-step">
+                              Next step: review the published advisory and
+                              compare its affected ranges with your use; follow
+                              the upstream maintainer's guidance for any
+                              confirmed fix.
+                            </p>
+                          </div>
+                        ))}
+                      </article>
+                    ))}
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      onClick={downloadAdvisoryResults}
+                    >
+                      Download this supplementary result JSON
                     </button>
-                    {showSyntheticWeb && (
-                      <FindingCard finding={SYNTHETIC_FINDING} />
-                    )}
                   </div>
-                </section>
-              )}
+                )}
+              </section>
+
+              <section
+                hidden={activeTab !== "secrets"}
+                id="secrets-panel"
+                role="tabpanel"
+                className="demo-panel"
+                aria-labelledby="secrets-tab"
+                tabIndex={0}
+              >
+                <div className="panel-intro">
+                  <span className="panel-kicker">BROWSER ONLY · NO UPLOAD</span>
+                  <h3>Browser-local secret quick scan</h3>
+                  <p>
+                    This is a limited browser-side pattern scan, not a Gitleaks
+                    scan. For the comprehensive supported local secret scan, use
+                    the BanglaSecure CLI with Gitleaks installed.
+                  </p>
+                </div>
+                <div className="privacy-callout">
+                  <strong>Local handling:</strong> pasted text and selected
+                  files are analyzed in this browser tab only. Inputs are not
+                  stored in browser storage or sent to the Worker. Clear removes
+                  the current text and findings from page state.
+                </div>
+                <label htmlFor="secret-text">
+                  Paste synthetic sample text or your own text (max 1 MiB)
+                </label>
+                <textarea
+                  id="secret-text"
+                  rows={7}
+                  value={secretText}
+                  onChange={(event) => {
+                    setSecretText(event.target.value);
+                    setSecretFindings(null);
+                  }}
+                  placeholder="Paste text to inspect locally…"
+                  spellCheck={false}
+                />
+                <input
+                  ref={secretInput}
+                  className="visually-hidden"
+                  type="file"
+                  multiple
+                  accept=".txt,.py,.js,.ts,.json,.yaml,.yml,.env,text/plain,application/json"
+                  onChange={loadSecretFiles}
+                  aria-label="Select local text files for browser-side analysis"
+                />
+                <div className="form-actions">
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    onClick={runSecretScan}
+                    disabled={
+                      new TextEncoder().encode(secretText).byteLength >
+                      MAX_SECRET_FILE_BYTES
+                    }
+                  >
+                    Scan in this browser
+                  </button>
+                  <button
+                    className="button button-outline"
+                    type="button"
+                    onClick={() => {
+                      setSecretText(SYNTHETIC_SECRET_TEXT);
+                      setSecretFindings(null);
+                      setSecretStatus(
+                        "Synthetic text loaded. Select scan to run local detectors.",
+                      );
+                    }}
+                  >
+                    Load synthetic input
+                  </button>
+                  <button
+                    className="button button-outline"
+                    type="button"
+                    onClick={() => secretInput.current?.click()}
+                  >
+                    Choose local text files
+                  </button>
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={clearSecretScan}
+                  >
+                    Clear input and results
+                  </button>
+                </div>
+                {new TextEncoder().encode(secretText).byteLength >
+                  MAX_SECRET_FILE_BYTES && (
+                  <p className="warning-text">Text exceeds the 1 MiB limit.</p>
+                )}
+                <p className="status-line" role="status" aria-live="polite">
+                  {secretStatus || "No scan has run."}
+                </p>
+                {secretFindings && (
+                  <div className="results-block" aria-live="polite">
+                    <div className="notice notice-neutral">
+                      <strong>
+                        {secretFindings.length
+                          ? `${secretFindings.length} pattern match(es)`
+                          : "No supported pattern matched"}
+                      </strong>
+                      <p>
+                        A no-match result does not prove that the text contains
+                        no secrets. This limited detector set does not include
+                        Gitleaks rules, entropy checks, or Git history.
+                      </p>
+                    </div>
+                    {secretFindings.map((finding, index) => (
+                      <article
+                        className="secret-result"
+                        key={`${finding.filename}-${finding.line}-${finding.category}-${index}`}
+                      >
+                        <span className="severity severity-unassessed">
+                          UNASSESSED
+                        </span>
+                        <div>
+                          <strong>{finding.category}</strong>
+                          <p>
+                            {finding.filename}:{finding.line} ·{" "}
+                            {finding.evidence}
+                          </p>
+                          <p>{finding.explanation}</p>
+                          <p>Next step: {finding.remediation}</p>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+                <p className="muted file-limits">
+                  File limits: {MAX_SECRET_FILES} text files, 1 MiB per file, 3
+                  MiB combined. Unsupported file content is not submitted
+                  elsewhere.
+                </p>
+              </section>
+
+              <section
+                hidden={activeTab !== "web"}
+                id="web-panel"
+                role="tabpanel"
+                className="demo-panel"
+                aria-labelledby="web-tab"
+                tabIndex={0}
+              >
+                <div className="panel-intro">
+                  <span className="panel-kicker">
+                    LOCAL PREPARATION · NO NETWORK REQUEST
+                  </span>
+                  <h3>Prepare a DNS ownership challenge</h3>
+                  <p>
+                    This browser workflow creates a local token using Web
+                    Crypto. It does not publish DNS or assess a domain. A
+                    matching TXT record proves record control only—not legal
+                    authorisation for every test.
+                  </p>
+                </div>
+                <form
+                  onSubmit={makeChallenge}
+                  className="form-actions challenge-form"
+                >
+                  <label htmlFor="challenge-domain">
+                    Public hostname you own or are authorised to assess
+                  </label>
+                  <div className="inline-input">
+                    <input
+                      id="challenge-domain"
+                      value={challengeDomain}
+                      onChange={(event) =>
+                        setChallengeDomain(event.target.value)
+                      }
+                      placeholder="example.org"
+                      autoComplete="url"
+                    />
+                    <button className="button button-primary" type="submit">
+                      Generate local token
+                    </button>
+                  </div>
+                </form>
+                {challengeError && (
+                  <p className="error-text" role="alert">
+                    {challengeError}
+                  </p>
+                )}
+                {challenge && (
+                  <div className="challenge-result">
+                    <p className="notice notice-neutral">
+                      No DNS lookup or website assessment has been performed.
+                      Publish this TXT record, wait for propagation, then run
+                      the CLI yourself.
+                    </p>
+                    <label>Record name</label>
+                    <div className="copy-row">
+                      <code>{challenge.recordName}</code>
+                      <CopyButton value={challenge.recordName} />
+                    </div>
+                    <label>Record value</label>
+                    <div className="copy-row">
+                      <code>{challenge.token}</code>
+                      <CopyButton value={challenge.token} />
+                    </div>
+                    <p>
+                      Publish as:{" "}
+                      <code>
+                        {challenge.recordName} TXT "{challenge.token}"
+                      </code>
+                    </p>
+                    <div className="command-box">
+                      <div>
+                        <span>WINDOWS POWERSHELL</span>
+                        <CopyButton
+                          value={challenge.powershell}
+                          label="Copy command"
+                        />
+                      </div>
+                      <code>{challenge.powershell}</code>
+                    </div>
+                    <div className="command-box">
+                      <div>
+                        <span>UNIX SHELL</span>
+                        <CopyButton
+                          value={challenge.shell}
+                          label="Copy command"
+                        />
+                      </div>
+                      <code>{challenge.shell}</code>
+                    </div>
+                    <p className="muted">
+                      The real command verifies DNS ownership and requires{" "}
+                      <code>--allow-network</code>; it uses the CLI’s address
+                      validation and pinned HTTPS behavior.
+                    </p>
+                  </div>
+                )}
+                <div className="sample-area">
+                  <h4>Synthetic website observation</h4>
+                  <p>
+                    This example is fabricated teaching data. No target was
+                    assessed.
+                  </p>
+                  <button
+                    className="button button-outline"
+                    type="button"
+                    onClick={() => setShowSyntheticWeb(!showSyntheticWeb)}
+                    aria-expanded={showSyntheticWeb}
+                  >
+                    {showSyntheticWeb
+                      ? "Hide synthetic example"
+                      : "View synthetic example"}
+                  </button>
+                  {showSyntheticWeb && (
+                    <FindingCard finding={SYNTHETIC_FINDING} />
+                  )}
+                </div>
+              </section>
             </div>
           </div>
         </section>

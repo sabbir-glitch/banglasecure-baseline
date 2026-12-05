@@ -614,7 +614,7 @@ textarea {
 }
 textarea::placeholder,
 input::placeholder {
-  color: #8492a1;
+  color: var(--muted);
 }
 .form-actions {
   margin-top: 4px;

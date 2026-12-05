@@ -88,10 +88,26 @@ npx wrangler tail banglasecure-baseline-demo
 ```
 
 After reproducing one advisory request, find the `osv_upstream_failure` JSON
-event. `stage: "osv.querybatch"` identifies the batch lookup; `error_category`
-distinguishes `network_exception`, `http_error`, `http_429`, `timeout`,
-`malformed_json`, `invalid_response`, and `response_too_large`. HTTP failures
-include `upstream_status`; thrown errors include only `exception_name`. A
-`stage: "osv.advisory"` event means the batch lookup completed and a detail
-request failed. These events contain safe metadata only, not request bodies,
-dependency pairs, upstream response bodies, headers, or stack traces.
+event. Fields are `stage`, `error_category`, and `timestamp`, with optional
+`upstream_status`, `exception_name`, `redirect_hostname`,
+`network_error_code`, and `network_error_category`. Stages are
+`osv.querybatch` and `osv.advisory`. Categories are `network_exception`,
+`redirect`, `http_error`, `http_429`, `timeout`, `response_read_exception`,
+`malformed_json`, `invalid_response`, and `response_too_large`.
+
+Redirects use manual handling and are not followed. Redirect events include
+the HTTP status and, when valid, only the validated destination hostname, not
+the complete URL. Fetch exceptions include an allowlisted exception name; a
+bounded cause inspection may emit `network_error_code` and
+`network_error_category` for allowlisted codes: `ENOTFOUND`, `EAI_AGAIN`,
+`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `UND_ERR_CONNECT_TIMEOUT`,
+`UND_ERR_HEADERS_TIMEOUT`, `UND_ERR_SOCKET`, `CERT_HAS_EXPIRED`,
+`DEPTH_ZERO_SELF_SIGNED_CERT`, `SELF_SIGNED_CERT_IN_CHAIN`,
+`UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `ERR_TLS_CERT_ALTNAME_INVALID`, and
+`ERR_SSL_WRONG_VERSION_NUMBER`. Their categories are `dns_lookup_failed`,
+`dns_temporary_failure`, `connection_refused`, `connection_reset`,
+`connection_timeout`, `response_timeout`, `connection_failure`,
+`tls_certificate_error`, and `tls_protocol_error`. Optional fields depend on
+the failure. Treat them as diagnostic clues, not definitive proof of root
+cause. The Worker never logs raw exception messages or causes, request or
+response bodies, headers, dependency pairs, secrets, or stack traces.
