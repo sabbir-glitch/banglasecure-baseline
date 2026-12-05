@@ -125,11 +125,7 @@ def _response(
     cert_expiry = expiry or (datetime.now(UTC) + timedelta(days=60))
     return web_check.HTTPSResponse(
         status=status,
-        headers=tuple(name for name, _ in (headers if headers is not None else _present_headers())),
-        has_csp_frame_ancestors=any(
-            name.casefold() == "content-security-policy" and "frame-ancestors" in value.casefold()
-            for name, value in (headers if headers is not None else _present_headers())
-        ),
+        headers=headers if headers is not None else _present_headers(),
         certificate_not_after=cert_expiry.strftime("%b %d %H:%M:%S %Y GMT"),
     )
 
@@ -350,7 +346,7 @@ def test_pinned_connection_uses_validated_ip_but_domain_for_tls_and_host(
     context.wrap_socket.assert_called_once_with(raw_socket, server_hostname=DOMAIN)
     assert f"Host: {DOMAIN}\r\n".encode() in tls.sent
     assert response.status == 200
-    assert response.headers[0] == "Strict-Transport-Security"
+    assert response.headers[0][0] == "Strict-Transport-Security"
     assert tls.closed
 
 
@@ -375,8 +371,9 @@ def test_pinned_response_discards_cookie_headers_and_body(
         web_check.time.monotonic() + 10,
     )
 
-    assert response.headers == ("Content-Security-Policy",)
-    assert response.has_csp_frame_ancestors
+    assert response.headers == (
+        ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
+    )
     assert "synthetic-cookie-secret" not in repr(response)
     assert "response-body-sentinel" not in repr(response)
 
@@ -471,6 +468,91 @@ def test_present_security_headers_produce_no_header_findings(
     )
 
 
+def _findings_for_header(
+    monkeypatch: pytest.MonkeyPatch,
+    header: str,
+    value: str,
+) -> tuple[Finding, ...]:
+    headers = [pair for pair in _present_headers() if pair[0] != header]
+    if header == "X-Frame-Options":
+        headers = [pair for pair in headers if pair[0] != "Content-Security-Policy"]
+        headers.append(("Content-Security-Policy", "default-src 'self'"))
+    elif header != "Content-Security-Policy":
+        headers.append(("X-Frame-Options", "DENY"))
+    headers.append((header, value))
+    _install_mocks(monkeypatch, response=_response(headers=tuple(headers)))
+    return _check()
+
+
+@pytest.mark.parametrize(
+    ("header", "value", "state"),
+    [
+        ("Strict-Transport-Security", "", "malformed"),
+        ("Strict-Transport-Security", "max-age=forever", "malformed"),
+        ("Strict-Transport-Security", "max-age=31536000; max-age=100", "malformed"),
+        ("Strict-Transport-Security", "max-age=0", "weak"),
+        ("Strict-Transport-Security", "max-age=31536000; includeSubDomains", "acceptable"),
+        ("Content-Security-Policy", "", "malformed"),
+        ("Content-Security-Policy", "default-src", "malformed"),
+        ("Content-Security-Policy", "default-src 'not-valid", "malformed"),
+        ("Content-Security-Policy", "default-src https:example.org", "malformed"),
+        ("Content-Security-Policy", "default-src 'none' https://example.org", "weak"),
+        ("Content-Security-Policy", "default-src *", "weak"),
+        ("Content-Security-Policy", "default-src https://*", "weak"),
+        ("Content-Security-Policy", "frame-ancestors *", "weak"),
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; frame-ancestors 'none'",
+            "acceptable",
+        ),
+        ("Content-Security-Policy", "report-uri https://reports.example/", "unsupported"),
+        ("X-Content-Type-Options", "", "malformed"),
+        ("X-Content-Type-Options", "nosniff", "acceptable"),
+        ("X-Content-Type-Options", "not-a-supported-value", "unsupported"),
+        ("X-Frame-Options", "", "malformed"),
+        ("X-Frame-Options", "DENY", "acceptable"),
+        ("X-Frame-Options", "ALLOW-FROM https://example.org", "unsupported"),
+        ("X-Frame-Options", "DENY, SAMEORIGIN", "malformed"),
+        ("Referrer-Policy", "unsafe-url", "weak"),
+        ("Referrer-Policy", "not-a-policy", "unsupported"),
+        ("Permissions-Policy", "camera=", "malformed"),
+        ("Permissions-Policy", "camera=(*)", "weak"),
+        ("Permissions-Policy", "camera=(), geolocation=(self)", "acceptable"),
+        ("Permissions-Policy", "future-feature=()", "unsupported"),
+    ],
+)
+def test_security_header_values_are_classified_conservatively(
+    monkeypatch: pytest.MonkeyPatch,
+    header: str,
+    value: str,
+    state: str,
+) -> None:
+    findings = _findings_for_header(monkeypatch, header, value)
+    header_findings = [finding for finding in findings if finding.title.endswith(f": {header}")]
+
+    if state == "acceptable":
+        assert not header_findings
+    else:
+        assert len(header_findings) == 1
+        assert state in header_findings[0].title
+        if value:
+            assert value not in repr(header_findings)
+
+
+def test_duplicate_security_header_values_are_not_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = (*_present_headers(), ("Strict-Transport-Security", "max-age=31536000"))
+    _install_mocks(monkeypatch, response=_response(headers=headers))
+
+    findings = _check()
+
+    hsts = next(
+        finding for finding in findings if finding.title.endswith(": Strict-Transport-Security")
+    )
+    assert "unsupported" in hsts.title
+
+
 def test_csp_frame_ancestors_satisfies_framing_check_without_xfo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,7 +591,6 @@ def test_csp_value_mention_does_not_count_as_frame_ancestors_directive(
 
     findings = web_check._header_findings(DOMAIN, response)
 
-    assert not response.has_csp_frame_ancestors
     assert any("X-Frame-Options" in finding.title for finding in findings)
 
 
@@ -539,13 +620,121 @@ def test_spf_and_dmarc_records_are_matched_case_insensitively_and_joined(
         monkeypatch,
         records=_records(
             spf=(b"v=spf", b"1 -all"),
-            dmarc=(b"v=DMARC1; p=none",),
+            dmarc=(b"v=DMARC1; p=reject",),
         ),
     )
 
     findings = _check()
 
     assert not any("SPF" in finding.title or "DMARC" in finding.title for finding in findings)
+
+
+@pytest.mark.parametrize(
+    ("record", "state"),
+    [
+        ("v=spf1 -all", "valid"),
+        ("v=spf1", "weak"),
+        ("V=SPF1 include:_spf.example.org ip4:192.0.2.0/24 -all", "valid"),
+        ("v=spf2 -all", "malformed"),
+        ("v=spf1junk -all", "malformed"),
+        ("v=spf1 ip4:not-an-address -all", "malformed"),
+        ("v=spf1 include:", "malformed"),
+        ("v=spf1 include:-bad.example -all", "malformed"),
+        ("v=spf1 ?all", "weak"),
+        ("v=spf1 exists:%{i}.example.org -all", "unsupported"),
+    ],
+)
+def test_spf_record_structure_is_assessed(
+    monkeypatch: pytest.MonkeyPatch,
+    record: str,
+    state: str,
+) -> None:
+    records = _records()
+    records[(DOMAIN, "TXT")] = [TXTRecord(record.encode())]
+    _install_mocks(monkeypatch, records=records)
+
+    findings = _check()
+    spf_findings = [
+        finding
+        for finding in findings
+        if finding.title.endswith(f"({DOMAIN})") and "SPF" in finding.title
+    ]
+
+    if state == "valid":
+        assert not spf_findings
+    else:
+        assert len(spf_findings) == 1
+        assert state in spf_findings[0].title
+        assert record not in repr(spf_findings)
+
+
+def test_duplicate_spf_txt_records_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    records = _records()
+    records[(DOMAIN, "TXT")] = [
+        TXTRecord(b"v=spf1 -all"),
+        TXTRecord(b"v=spf1 include:mail.example -all"),
+    ]
+    _install_mocks(monkeypatch, records=records)
+
+    findings = _check()
+
+    duplicate = next(finding for finding in findings if "Multiple SPF" in finding.title)
+    assert "2 SPF version-tag records" in duplicate.safe_evidence
+    assert "v=spf1" not in duplicate.safe_evidence
+
+
+@pytest.mark.parametrize(
+    ("record", "state"),
+    [
+        ("v=DMARC1; p=reject", "valid"),
+        ("V=DMARC1; p=quarantine; pct=100; adkim=s; rua=mailto:reports@example.org", "valid"),
+        ("v=DMARC1junk; p=reject", "malformed"),
+        ("v=DMARC2; p=reject", "malformed"),
+        ("p=reject; v=DMARC1", "malformed"),
+        ("v=DMARC1", "malformed"),
+        ("v=DMARC1; p=maybe", "malformed"),
+        ("v=DMARC1; p=reject; pct=1000", "malformed"),
+        ("v=DMARC1; p=reject; p=none", "malformed"),
+        ("v=DMARC1; p=none", "weak"),
+        ("v=DMARC1; p=reject; future=value", "unsupported"),
+    ],
+)
+def test_dmarc_record_structure_is_assessed(
+    monkeypatch: pytest.MonkeyPatch,
+    record: str,
+    state: str,
+) -> None:
+    records = _records()
+    records[(f"_dmarc.{DOMAIN}", "TXT")] = [TXTRecord(record.encode())]
+    _install_mocks(monkeypatch, records=records)
+
+    findings = _check()
+    dmarc_findings = [finding for finding in findings if "DMARC" in finding.title]
+
+    if state == "valid":
+        assert not dmarc_findings
+    else:
+        assert len(dmarc_findings) == 1
+        assert state in dmarc_findings[0].title
+        assert record not in repr(dmarc_findings)
+
+
+def test_duplicate_dmarc_txt_records_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    records = _records()
+    records[(f"_dmarc.{DOMAIN}", "TXT")] = [
+        TXTRecord(b"v=DMARC1; p=reject"),
+        TXTRecord(b"v=DMARC1; p=quarantine"),
+    ]
+    _install_mocks(monkeypatch, records=records)
+
+    findings = _check()
+
+    duplicate = next(finding for finding in findings if "Multiple DMARC" in finding.title)
+    assert "2 DMARC version-tag records" in duplicate.safe_evidence
 
 
 def test_dns_malformed_txt_answer_fails_explicitly(
@@ -616,8 +805,7 @@ def test_response_sensitive_headers_and_body_are_not_retained(
     secret_value = "synthetic-cookie-value-do-not-disclose"
     response = web_check.HTTPSResponse(
         status=200,
-        headers=("Set-Cookie",),
-        has_csp_frame_ancestors=False,
+        headers=(("Set-Cookie", "synthetic-cookie-value-do-not-disclose"),),
         certificate_not_after=(datetime.now(UTC) + timedelta(days=60)).strftime(
             "%b %d %H:%M:%S %Y GMT"
         ),
