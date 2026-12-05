@@ -55,6 +55,7 @@ const SAFE_NETWORK_ERROR_CODES = {
   ERR_SSL_WRONG_VERSION_NUMBER: "tls_protocol_error",
 } as const;
 const BASE_HEADERS = {
+  "Strict-Transport-Security": "max-age=31536000",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
