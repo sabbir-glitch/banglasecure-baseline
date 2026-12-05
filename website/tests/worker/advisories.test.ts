@@ -46,7 +46,7 @@ function advisoryFetchMock() {
           "Content-Type": "application/json",
           Accept: "application/json",
         });
-        expect(init?.redirect).toBe("error");
+        expect(init?.redirect).toBe("manual");
         return Response.json({
           results: [{ vulns: [{ id: "PYSEC-2024-1" }] }],
         });
@@ -410,6 +410,101 @@ describe("dependency advisory Worker endpoint", () => {
     expect(Date.parse(diagnostic.timestamp as string)).not.toBeNaN();
     expect(logLine).not.toContain("private network and request diagnostic");
     expect(logLine).not.toContain(privatePackageName);
+  });
+
+  it("logs a validated redirect hostname without following or exposing its URL", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location:
+              "https://redirect.example/private/path?token=private-redirect-token",
+          },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    const line = String(log.mock.calls[0][0]);
+    expect(response.status).toBe(502);
+    expect(await errorCode(response)).toBe("upstream_unavailable");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]?.redirect).toBe("manual");
+    expect(JSON.parse(line)).toMatchObject({
+      event: "osv_upstream_failure",
+      stage: "osv.querybatch",
+      error_category: "redirect",
+      upstream_status: 302,
+      redirect_hostname: "redirect.example",
+    });
+    expect(line).not.toContain("/private/path");
+    expect(line).not.toContain("private-redirect-token");
+  });
+
+  it.each([
+    ["ECONNRESET", "connection_reset"],
+    ["ENOTFOUND", "dns_lookup_failed"],
+    ["CERT_HAS_EXPIRED", "tls_certificate_error"],
+  ])(
+    "extracts allowlisted cause code %s without logging error text",
+    async (code, category) => {
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          throw new TypeError("private request and network details", {
+            cause: Object.assign(new Error("private cause detail"), { code }),
+          });
+        }),
+      );
+      const response = await worker.fetch(
+        request(JSON.stringify(validDependency), {
+          contentType: "application/json",
+        }),
+        environment,
+      );
+      const line = String(log.mock.calls[0][0]);
+      expect(response.status).toBe(502);
+      expect(JSON.parse(line)).toMatchObject({
+        exception_name: "TypeError",
+        network_error_code: code,
+        network_error_category: category,
+      });
+      expect(line).not.toContain("private request and network details");
+      expect(line).not.toContain("private cause detail");
+    },
+  );
+
+  it("omits unrecognized network cause codes from diagnostics", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("private fetch detail", {
+          cause: Object.assign(new Error("private cause detail"), {
+            code: "SECRET_INTERNAL_CODE",
+          }),
+        });
+      }),
+    );
+    await worker.fetch(
+      request(JSON.stringify(validDependency), {
+        contentType: "application/json",
+      }),
+      environment,
+    );
+    const line = String(log.mock.calls[0][0]);
+    expect(line).not.toContain("SECRET_INTERNAL_CODE");
+    expect(line).not.toContain("private fetch detail");
+    expect(line).not.toContain("private cause detail");
   });
 
   it.each([403, 500, 503])(

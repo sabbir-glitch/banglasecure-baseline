@@ -25,6 +25,9 @@ type OsvDiagnostic = {
   error_category: string;
   upstream_status?: number;
   exception_name?: string;
+  redirect_hostname?: string;
+  network_error_code?: string;
+  network_error_category?: string;
 };
 
 const MAX_BODY_BYTES = 8_192;
@@ -35,6 +38,22 @@ const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const VERSION_PATTERN =
   /^v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc))[-_.]?[0-9]+)?(?:(?:[-_.]?post)[-_.]?[0-9]+)?(?:(?:[-_.]?dev)[-_.]?[0-9]+)?(?:\+[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)?$/i;
 const ADVISORY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SAFE_NETWORK_ERROR_CODES = {
+  ENOTFOUND: "dns_lookup_failed",
+  EAI_AGAIN: "dns_temporary_failure",
+  ECONNREFUSED: "connection_refused",
+  ECONNRESET: "connection_reset",
+  ETIMEDOUT: "connection_timeout",
+  UND_ERR_CONNECT_TIMEOUT: "connection_timeout",
+  UND_ERR_HEADERS_TIMEOUT: "response_timeout",
+  UND_ERR_SOCKET: "connection_failure",
+  CERT_HAS_EXPIRED: "tls_certificate_error",
+  DEPTH_ZERO_SELF_SIGNED_CERT: "tls_certificate_error",
+  SELF_SIGNED_CERT_IN_CHAIN: "tls_certificate_error",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "tls_certificate_error",
+  ERR_TLS_CERT_ALTNAME_INVALID: "tls_certificate_error",
+  ERR_SSL_WRONG_VERSION_NUMBER: "tls_protocol_error",
+} as const;
 const BASE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
@@ -132,16 +151,83 @@ function isAbortError(error: unknown): boolean {
 }
 
 function safeExceptionName(error: unknown): string {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    typeof error.name === "string" &&
-    /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name)
-  ) {
-    return error.name;
+  if (typeof error !== "object" || error === null) return "UnknownError";
+  try {
+    let current: object | null = error;
+    for (let depth = 0; current && depth < 8; depth++) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, "name");
+      if (
+        descriptor &&
+        "value" in descriptor &&
+        typeof descriptor.value === "string" &&
+        /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(descriptor.value)
+      ) {
+        return descriptor.value;
+      }
+      current = Object.getPrototypeOf(current) as object | null;
+    }
+  } catch {
+    return "UnknownError";
   }
   return "UnknownError";
+}
+
+function safeNetworkError(error: unknown): {
+  network_error_code?: string;
+  network_error_category?: string;
+} {
+  if (typeof error !== "object" || error === null) return {};
+  try {
+    let current: object | null = error;
+    for (let depth = 0; current && depth < 4; depth++) {
+      const codeDescriptor = Object.getOwnPropertyDescriptor(current, "code");
+      if (codeDescriptor && "value" in codeDescriptor) {
+        const code =
+          codeDescriptor.value as keyof typeof SAFE_NETWORK_ERROR_CODES;
+        if (
+          typeof code === "string" &&
+          Object.hasOwn(SAFE_NETWORK_ERROR_CODES, code)
+        ) {
+          return {
+            network_error_code: code,
+            network_error_category: SAFE_NETWORK_ERROR_CODES[code],
+          };
+        }
+      }
+      const causeDescriptor = Object.getOwnPropertyDescriptor(current, "cause");
+      current =
+        causeDescriptor &&
+        "value" in causeDescriptor &&
+        typeof causeDescriptor.value === "object" &&
+        causeDescriptor.value !== null
+          ? causeDescriptor.value
+          : null;
+    }
+  } catch {
+    return {};
+  }
+  return {};
+}
+
+function safeRedirectHostname(location: string | null): string | undefined {
+  if (!location) return undefined;
+  try {
+    const destination = new URL(location, "https://api.osv.dev");
+    const hostname = destination.hostname.toLowerCase();
+    const label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+    if (
+      destination.protocol !== "https:" ||
+      destination.username ||
+      destination.password ||
+      hostname.length > 253 ||
+      !new RegExp(`^${label}(?:\\.${label})*$`).test(hostname)
+    ) {
+      return undefined;
+    }
+    return hostname;
+  } catch {
+    return undefined;
+  }
 }
 
 function logUpstreamFailure(diagnostic: OsvDiagnostic): void {
@@ -456,7 +542,7 @@ async function requestOsvJson(
     try {
       response = await fetch(url, {
         ...init,
-        redirect: "error",
+        redirect: "manual",
         signal: controller.signal,
       });
     } catch (error) {
@@ -470,10 +556,25 @@ async function requestOsvJson(
         {
           stage,
           error_category: timedOut ? "timeout" : "network_exception",
-          exception_name: safeExceptionName(error),
+          exception_name: timedOut ? "AbortError" : safeExceptionName(error),
+          ...safeNetworkError(error),
         },
       );
     }
+    if (response.status >= 300 && response.status < 400)
+      throw upstreamFailure(
+        502,
+        "upstream_unavailable",
+        "The advisory service redirected the request.",
+        {
+          stage,
+          error_category: "redirect",
+          upstream_status: response.status,
+          redirect_hostname: safeRedirectHostname(
+            response.headers.get("Location"),
+          ),
+        },
+      );
     if (response.status === 429)
       throw upstreamFailure(
         429,
