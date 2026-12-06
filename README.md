@@ -1,4 +1,4 @@
-﻿# BanglaSecure Baseline
+# BanglaSecure Baseline
 
 **Affordable security checks. Clear fixes. Safer systems.**
 
@@ -9,7 +9,7 @@ The installed console command is `banglasecure`.
 
 ## Project status
 
-Project version 0.1.0. Dependency auditing, local secret scanning, and
+Project version 0.2.0. Dependency auditing, local secret scanning, and
 authorised web configuration checks are implemented; the other capabilities
 listed below are planned and are not currently available.
 
@@ -234,17 +234,20 @@ selected manifest. Text mode does not create persistent, user-facing report
 files. Secret scanning does create a temporary internal Gitleaks report during
 execution and removes it afterward.
 
-## Implemented: GitHub Actions quality workflow
+## Implemented: CI and dependency monitoring
 
 The `.github/workflows/ci.yml` workflow runs on pushes and pull requests using
-GitHub-hosted Linux runners and Python 3.12 and 3.13. It installs the project
-and development dependencies, then runs Ruff linting, Ruff formatting checks,
-pytest, and mypy. It builds both distribution formats, installs the wheel in a
-fresh temporary virtual environment, and smoke-tests the installed
-`banglasecure` command outside the source checkout. It uses read-only
-repository permissions, does not persist checkout credentials, and does not
-run remote security assessments, dependency advisory scans, or Gitleaks. The
-workflow does not upload SARIF or create GitHub Code Scanning alerts.
+GitHub-hosted Linux runners and Python 3.12 and 3.13. It also runs weekly and
+supports manual dispatch. The workflow audits the installed Python environment
+with `pip-audit --strict` (any known vulnerability or incomplete audit fails)
+and the website lockfile with `npm audit --audit-level=moderate` (moderate and
+higher advisories fail). Dependabot checks Python, npm, and GitHub Actions
+dependencies weekly and opens update pull requests. CI then runs Ruff,
+formatting checks, pytest, mypy, website checks, distribution builds, and an
+isolated installed-wheel smoke test. It uses read-only repository permissions
+and does not persist checkout credentials. It does not run remote web
+assessments or Gitleaks, and does not upload SARIF or create GitHub Code
+Scanning alerts.
 
 ## Planned capabilities
 

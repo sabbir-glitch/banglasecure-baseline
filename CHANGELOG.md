@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.0 (Unreleased)
+
+### Added
+
+- React and TypeScript interactive security demonstration website.
+- Cloudflare Worker integration with the OSV vulnerability database.
+- Browser-local secret-pattern scanning.
+- JSON and SARIF 2.1.0 report explorer.
+- Upstream diagnostic logging and rate limiting.
+- Dependabot dependency monitoring.
+- Automated Python and npm dependency audits.
+- Responsible security vulnerability reporting policy.
+
+### Improved
+
+- SPF and DMARC record validation.
+- Security-header policy assessment.
+- HSTS protection for the hosted website.
+- Keyboard accessibility and interactive tab navigation.
+- Placeholder text contrast.
+- OSV error diagnostics and documentation.
+- Automated tests and GitHub Actions quality checks.
+
+### Security and Limitations
+
+- Preserves explicit network consent and DNS ownership verification.
+- Requires dnspython 2.9.2 or newer to address CVE-2026-128089.
+- Uses bounded, authorised security checks.
+- Does not provide comprehensive penetration testing or guarantee
+  that a system is secure.
+
 ## 0.1.0
 
 ### Added
