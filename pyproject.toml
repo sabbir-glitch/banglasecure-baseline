@@ -40,7 +40,7 @@ dev = [
     "build>=1.2,<2.0",
     "mypy>=1.11,<2.0",
     "pytest>=8.0,<10.0",
-    "pytest-cov>=5.0,<7.0",
+    "pytest-cov>=5.0,<8.0",
     "ruff>=0.9,<1.0"
 ]
 security = [
