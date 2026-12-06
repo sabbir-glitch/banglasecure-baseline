@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,6 +32,10 @@ jobs:
 
       - name: Install website dependencies
         run: npm ci
+        working-directory: website
+
+      - name: Audit website dependencies
+        run: npm audit --audit-level=moderate
         working-directory: website
 
       - name: Check website formatting
@@ -74,7 +81,21 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install package and development tools
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,security]"
+
+      - name: Upgrade filelock security dependency
+        run: python -m pip install --upgrade "filelock>=4.3.3"
+      - name: Prepare Python dependency audit requirements
+        shell: bash
+        run: |
+          python -m pip freeze --all | grep -vE '^-e([[:space:]]|=)|^banglasecure[-_]baseline(==|[[:space:]]*@)' > "${RUNNER_TEMP}/banglasecure-audit-requirements.txt"
+          if [ ! -s "${RUNNER_TEMP}/banglasecure-audit-requirements.txt" ]; then
+            echo "No third-party Python packages found for audit." >&2
+            exit 1
+          fi
+
+      - name: Audit Python dependencies
+        run: pip-audit --strict --desc=off --no-deps -r "${RUNNER_TEMP}/banglasecure-audit-requirements.txt"
 
       - name: Ruff lint
         run: python -m ruff check .
